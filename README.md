@@ -5,13 +5,17 @@
 
 # Lunar MCPX · jfet97's fork
 
-**One connection to your MCP services, with tools discovered as you need them.**
+**Discover and run tools across your MCP services through one gateway.**
 
 MCPX combines multiple MCP servers behind a single gateway. Clients such as Claude Code and Codex can use services such as Honeycomb, Sentry, and Atlassian through that connection. You choose which servers to configure; MCPX manages their connections, authentication, and tool access.
 
-This fork of [TheLunarCompany/lunar](https://github.com/TheLunarCompany/lunar) focuses on local MCPX use: complete tool discovery, local semantic search, saved configurations, and backups you can export yourself. The repository also contains the original Lunar Proxy for managing outbound API traffic.
+This fork adds on-demand discovery, compact tool schemas, and Code Mode for running
+multi-tool workflows inside MCPX. It also adds upstream connection recovery,
+local saved setups, and gateway backup and restore. The fork is based on
+[TheLunarCompany/lunar](https://github.com/TheLunarCompany/lunar) and also contains
+the original Lunar Proxy for managing outbound API traffic.
 
-[Connect a client](#connect-a-client) · [Discover tools](#discover-tools-without-loading-the-whole-catalog) · [Server access and authentication](#manage-server-access-and-authentication) · [Saved setups and backups](#saved-setups-and-backups) · [Run the fork](#run-the-fork) · [Repository guide](#repository-guide)
+[Connect a client](#connect-a-client) · [Discover tools](#discover-tools-without-loading-the-whole-catalog) · [Code Mode](#chain-tool-calls-inside-the-gateway) · [Server management](#manage-mcp-servers-from-an-mcp-client) · [Saved setups and backups](#saved-setups-and-backups) · [Run the fork](#run-the-fork)
 
 ```mermaid
 flowchart LR
@@ -27,11 +31,13 @@ flowchart LR
 | Addition | What it does for you |
 | --- | --- |
 | Complete upstream catalogs | Follows every page of an upstream server's tool list, so tools beyond the first page are available. |
-| On-demand tool discovery | Gives the client four gateway tools for finding services, searching tools, inspecting schemas, and calling a chosen tool. |
+| On-demand tool discovery | Find services and tools, then load only the schemas you need. Compact schemas summarize arguments and list required fields separately when the list fits. |
 | Local semantic search | Finds tools by meaning as well as keywords, using a bundled multilingual model on CPU. No external inference service is required; keyword search remains available if the model cannot run. |
+| Code Mode | Chain MCP calls and filter results in sandboxed JavaScript. Use a separate read-only tool for calls trusted by the gateway. |
+| Server management and recovery | Manage servers from your MCP client, refresh stale schemas on the existing connection, and recover failed connections or expired upstream HTTP sessions. |
 | Immediate access control and OAuth logout | Enforces the existing activation toggle for connected clients and lets you clear a server's saved authentication before signing in again. |
 | Local saved setups | Lets a standalone gateway save named configurations and restore them from the UI. |
-| Gateway backup export | Exports configuration and durable authentication state, available deployment and client files, and explicitly selected companion files, with a manual recovery guide. |
+| Gateway backup and restore | Exports configuration, durable authentication state, and available deployment and client files. A standalone gateway can preview and import its state from the backup. |
 | Published fork images | Builds Linux ARM64 images from the fork, with commit tags and regression checks. |
 
 ## Connect a client
@@ -40,14 +46,16 @@ The [MCPX usage skill](skills/use-lunar-mcpx/SKILL.md) packages discovery, tool-
 and sign-in workflows for installation in an agent's skills directory. Its bundled
 references support usage without a checkout of this repository.
 
-Once MCPX is running, point your client at one of these endpoints:
+Once MCPX is running, point your client at one of these Streamable HTTP endpoints.
 
 | Endpoint | How the client sees tools |
 | --- | --- |
-| `http://localhost:9000/mcp/lazy` | Four discovery tools, `mcpx_execute`, `mcpx_execute_readonly`, and permitted built-in management tools. Upstream tools are discovered when needed. |
-| `http://localhost:9000/mcp` | The complete catalog of upstream tools visible to that client, plus `mcpx_execute` and `mcpx_execute_readonly`. |
+| `http://localhost:9000/mcp/lazy` | Four discovery tools and permitted built-in management tools. Discover upstream tools as needed. |
+| `http://localhost:9000/mcp` | The full tool catalog visible to the client, including permitted built-in management tools. |
 
-The examples below use the on-demand endpoint. Replace `localhost:9000` with your gateway address when running it elsewhere.
+Both endpoints include `mcpx_execute` and `mcpx_execute_readonly` when Code Mode
+is enabled. The examples below use the on-demand endpoint. Replace
+`localhost:9000` with your gateway address when running it elsewhere.
 
 ### Claude Code
 
@@ -74,46 +82,61 @@ url = "http://localhost:9000/mcp/lazy"
 startup_timeout_sec = 60
 ```
 
-Reconnect after changing the endpoint or upgrading the gateway. An existing session may retain its previous tool catalog and need a session restart.
+Start a new session when switching endpoints. After a gateway upgrade, reconnect
+if your client still shows the previous tool catalog.
 
 ## Discover tools without loading the whole catalog
 
-The `/mcp/lazy` endpoint advertises four discovery tools and, by default, nine built-in management tools. Its startup instructions ask the client to discover the available servers immediately. Management tools can be called directly; use discovery for upstream tools.
+The `/mcp/lazy` startup instructions ask the client to list available servers
+first. Management tools can be called directly. Use these four tools for
+upstream discovery and calls.
 
 | Step | Tool | Result |
 | --- | --- | --- |
 | 1. Learn what is connected | `mcpx_list_servers` | Visible server names and their existing descriptions, when available. |
-| 2. Find a tool for the task | `mcpx_search_tools` | A short list of matching tools, ranked by semantic and keyword search. |
+| 2. Find a tool for the task | `mcpx_search_tools` | Ranked matches with read-only eligibility. Pass `readOnly: true` to return only tools eligible for read-only Code Mode. |
 | 3. Inspect its arguments | `mcpx_get_tool_schema` | The selected tool's full schema, or with `"format": "compact"` a short TypeScript-like summary of its arguments. |
 | 4. Use it | `mcpx_call_tool` | The upstream tool's result. |
 
-For example, a client can first learn that Honeycomb is available, search for a tracing task, inspect the matching tool, and call it. It only retrieves schemas for the tools it chooses.
+Compact schemas are generated from each tool's current input schema. For
+example, a compact view of Honeycomb's `run_query` can still list `team` in
+`required` when its nested `query_spec` makes the type summary hit its size
+limit. Fetch the full schema for exact constraints and the output schema.
 
-Discovery respects the caller's permissions, and execution uses the gateway's existing authentication and authorization path. Server descriptions come from upstream metadata or the MCPX catalog; missing descriptions are omitted. The full `/mcp` endpoint remains available.
+Discovery and calls use the caller's gateway permissions. Server descriptions
+use a configured description first, then upstream metadata or the MCPX catalog.
 
 See the [tool discovery guide](mcpx/docs/lazy-tools.md) for search pagination, local embeddings, and execution behavior.
 
 ## Chain tool calls inside the gateway
 
-Both endpoints also advertise `mcpx_execute`. It runs a short JavaScript program
-in an isolated sandbox inside MCPX, so a client can discover tools, call them,
-and filter large intermediate results without passing each result through the
-model. The client controls approval of `mcpx_execute`. Each inner call keeps
-the caller's gateway permissions and audit, and the result reports the bytes
-that each call returned. `mcpx_execute_readonly` runs the same kind of script
-but refuses every inner call that the gateway does not trust as a read, so a
-client can approve it separately. Tool search reports whether each result is
-eligible for it, and `readOnly: true` returns only eligible tools; each call is
-still checked when it runs.
-See the [Code Mode guide](mcpx/docs/code-mode.md) for the script interface,
-approval and read-only policy, isolation, and limits.
+Pass a JavaScript program as the `code` argument to `mcpx_execute`. The program
+runs in an isolated sandbox within MCPX and can discover tools, inspect schemas,
+make conditional calls, and filter large results before the model sees them.
+The response includes the program's return value and a report with tool call
+outcomes and byte counts. By default, the client controls approval of the outer
+call. MCPX applies the caller's gateway permissions and records an audit event
+for each inner tool call.
+
+Use `mcpx_execute_readonly` when every inner call must be a trusted read.
+MCPX checks eligibility again at execution. For example, this script uses the
+built-in server list to return only the names of enabled servers.
+
+```js
+const result = await mcpx.callTool("mcpx__management_list_servers", {});
+return result.data.servers
+  .filter((server) => server.enabled)
+  .map((server) => server.name);
+```
+
+See the [Code Mode guide](mcpx/docs/code-mode.md) for result shape inspection
+with `mcpx.describe()`, read-only trust settings, approvals, and script limits.
 
 ## Manage MCP servers from an MCP client
 
-MCPX registers eleven built-in management tools on `/mcp` by default. On
-`/mcp/lazy`, permitted management tools are advertised directly alongside the
-four discovery tools. Their qualified names use the `mcpx__` prefix, such as
-`mcpx__management_list_servers`; call them directly without searching first.
+Both endpoints advertise the built-in management tools you have permission to
+use. Call them directly by their qualified names, such as
+`mcpx__management_list_servers`.
 
 The tools list servers; add, update, enable, disable, and remove server
 configurations; refresh tool schemas or retry failed connections; create backups;
@@ -129,6 +152,18 @@ write to MCPX's configured private backup directory and return metadata and
 omissions; they do not return file contents or accept caller-selected paths.
 Hub-managed data and unavailable optional sources are omitted and reported.
 See the [management tools guide](mcpx/docs/management-tools.md) for details.
+
+### Recover connections and refresh schemas
+
+MCPX retries failed upstream connections with backoff and can replace expired
+upstream Streamable HTTP sessions with fresh sessions using the saved
+configuration and authentication. The retry covers the connection handshake.
+An interrupted tool call returns an error to the caller.
+
+Use `mcpx__management_reconnect_server` to retry a failed connection now. Use
+`mcpx__management_refresh_server` to update tool definitions on an existing
+connection, including schema changes for tools that kept the same name.
+See the [upstream recovery guide](mcpx/docs/upstream-recovery.md).
 
 ## Manage server access and authentication
 
@@ -166,6 +201,10 @@ Both actions live on the **Saved Setups** page, but solve different problems:
 
 A saved setup records the configured MCP servers and gateway settings. Restoring it applies those settings to the running gateway. OAuth authentication state is separate, so a saved setup cannot recover lost login tokens.
 
+Standalone restores handle catalog IDs that changed after a gateway restart.
+When the server's connection settings match, MCPX can reuse the current
+connection and its existing OAuth state.
+
 For example, suppose MCPX connects to Honeycomb through OAuth and to an
 `atlassian-media` Docker service at `http://atlassian-media:9005/mcp`. Save a setup
 named **Working configuration** before changing access rules or removing a server.
@@ -198,11 +237,13 @@ environment references, and recovery when images or services are missing.
 
 ## Run the fork
 
-The fork publishes its MCPX image to [GitHub Container Registry](https://github.com/jfet97/lunar/pkgs/container/mcpx):
+The fork publishes its MCPX image to a private GitHub Container Registry package.
+Sign in to GHCR with an account that has package access to pull these tags.
+[MCPX container package](https://github.com/orgs/jfet97-home/packages/container/package/mcpx)
 
 ```text
-ghcr.io/jfet97/mcpx:main
-ghcr.io/jfet97/mcpx:<full-commit-sha>
+ghcr.io/jfet97-home/mcpx:main
+ghcr.io/jfet97-home/mcpx:<full-commit-sha>
 ```
 
 Published images target **Linux ARM64**, including Docker on Apple Silicon. The moving `main` tag follows successful builds; commit tags identify a source revision. Pin the published digest when you want to keep an installation on a specific image.
@@ -232,6 +273,7 @@ Changes to MCPX, the shared core, or the publishing workflow on `main` run regre
 | [Tool discovery guide](mcpx/docs/lazy-tools.md) | The four gateway tools, search behavior, and client configuration. |
 | [Code Mode guide](mcpx/docs/code-mode.md) | Server-side scripts with `mcpx_execute` and `mcpx_execute_readonly`, approvals, isolation, and limits. |
 | [Management tools guide](mcpx/docs/management-tools.md) | Built-in server administration, permissions, OAuth, and backup behavior. |
+| [Upstream recovery guide](mcpx/docs/upstream-recovery.md) | Reconnect behavior, expired sessions, and schema refresh. |
 | [Backup and restore guide](mcpx/docs/local-saved-setups-and-export.md) | Saved setup behavior, export coverage, Docker mounts, and manual recovery. |
 
 Lunar MCPX and Lunar Proxy are developed upstream by [The Lunar Company](https://github.com/TheLunarCompany/lunar). Upstream product documentation is available at [docs.lunar.dev](https://docs.lunar.dev/). Fork-specific behavior is documented in this repository.
