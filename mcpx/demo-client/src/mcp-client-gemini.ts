@@ -122,7 +122,7 @@ class MCPClient {
   async connectToServer() {
     console.log("↔️ Using Streamable HTTP transport for MCP client");
     this.transport = getStreamableHTTPClientTransport();
-    
+
     await this.mcp.connect(this.transport);
 
     const { tools } = await this.mcp.listTools();

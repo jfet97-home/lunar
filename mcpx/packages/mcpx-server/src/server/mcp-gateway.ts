@@ -798,6 +798,15 @@ async function executeToolCall(options: {
   if (!resolved.ok) {
     throw makeUnavailableError("Tool", request.params.name, resolved.reason);
   }
+  if (
+    resolved.entry.origin === "internal" &&
+    !services.internalCapabilities.visibleToolForListing(resolved.entry, {
+      consumerTag,
+      clientName,
+    })
+  ) {
+    throw makeUnavailableError("Tool", request.params.name, "unknown");
+  }
   return executeResolvedToolCall({ ...options, entry: resolved.entry });
 }
 

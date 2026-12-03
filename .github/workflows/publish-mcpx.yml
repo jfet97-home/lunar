@@ -58,7 +58,6 @@ jobs:
           src/services/internal-capabilities-service.test.ts
           src/services/control-plane-service.test.ts
           src/server/server-logout.test.ts
-          src/server/tool-call-cache.test.ts
           src/services/upstream-logout.test.ts
           src/services/system-state.test.ts
           src/services/oauth-connection-handler.test.ts

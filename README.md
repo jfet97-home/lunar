@@ -89,7 +89,7 @@ The `/mcp/lazy` endpoint advertises four discovery tools and, by default, nine b
 
 For example, a client can first learn that Honeycomb is available, search for a tracing task, inspect the matching tool, and call it. It only retrieves schemas for the tools it chooses.
 
-Discovery respects the caller's permissions, and execution uses the gateway's existing authentication and authorization path. Server descriptions come from upstream metadata or the MCPX catalog; missing descriptions are omitted. The full `/mcp` endpoint and legacy `/sse` endpoint remain available.
+Discovery respects the caller's permissions, and execution uses the gateway's existing authentication and authorization path. Server descriptions come from upstream metadata or the MCPX catalog; missing descriptions are omitted. The full `/mcp` endpoint remains available.
 
 See the [tool discovery guide](mcpx/docs/lazy-tools.md) for search pagination, local embeddings, and execution behavior.
 

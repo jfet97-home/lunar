@@ -11,7 +11,6 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { noOpLogger } from "@aigw/core/logging";
 import { McpxSession } from "../model/sessions.js";
-import { BehaviorSetting } from "../services/behavior-service.js";
 import { Services } from "../services/services.js";
 import { ManagementToolsService } from "../services/management-tools.js";
 import {
@@ -61,7 +60,6 @@ interface HarnessOptions {
   deniedNames?: Set<string>;
   inactiveServers?: Set<string>;
   hiddenNames?: Set<string>;
-  cacheEnabled?: boolean;
   persistedSessions?: Map<string, McpxSession["metadata"]>;
   toolResult?: unknown;
   onCallTool?: (...args: unknown[]) => Promise<unknown>;
@@ -162,9 +160,11 @@ async function makeHarness(options: HarnessOptions = {}): Promise<Harness> {
     addSession: async (
       sessionId: string,
       session: McpxSession,
-    ): Promise<void> => {
+    ): Promise<"added"> => {
       sessions.set(sessionId, session);
+      return "added";
     },
+    isAcceptingSessions: () => true,
     getSession: (sessionId: string): McpxSession | undefined =>
       sessions.get(sessionId),
     getConsumerContext: (sessionId: string | undefined) => {
@@ -183,7 +183,11 @@ async function makeHarness(options: HarnessOptions = {}): Promise<Harness> {
       if (session) session.metadata = metadata;
     },
     touchSession: jest.fn(),
-    markSessionUnresponsive: jest.fn(),
+    liveness: {
+      beginNotificationStream: jest.fn(),
+      markNotificationStreamClosed: jest.fn(),
+      markNotificationStreamOpen: jest.fn(),
+    },
     closeSession: async (sessionId: string): Promise<void> => {
       sessions.delete(sessionId);
     },
@@ -220,9 +224,7 @@ async function makeHarness(options: HarnessOptions = {}): Promise<Harness> {
   const services = {
     sessions: sessionsService,
     behaviorService: {
-      get: (setting: BehaviorSetting): boolean =>
-        setting === BehaviorSetting.ENABLE_TOOL_CALL_CACHE &&
-        (options.cacheEnabled ?? false),
+      get: () => false,
     },
     capabilityResolver: {
       getPermittedTools: () =>
@@ -638,7 +640,6 @@ describe("lazy Streamable HTTP gateway", () => {
     };
     const harness = await makeHarness({
       management: { services: managementServices, permissions },
-      cacheEnabled: true,
     });
     try {
       const { client } = await harness.connectClient("/mcp/lazy");
@@ -700,7 +701,7 @@ describe("lazy Streamable HTTP gateway", () => {
     }
   });
 
-  it("does not replay cached management responses after state changes", async () => {
+  it("returns current management state on repeated calls", async () => {
     let inactive = false;
     const server = {
       name: "docs",
@@ -745,7 +746,6 @@ describe("lazy Streamable HTTP gateway", () => {
         services: managementServices,
         permissions: { hasPermission: () => true },
       },
-      cacheEnabled: true,
     });
     try {
       const { client } = await harness.connectClient("/mcp/lazy");
@@ -1119,59 +1119,12 @@ describe("lazy Streamable HTTP gateway", () => {
     }
   });
 
-  it("deduplicates concurrent calls and rechecks permissions before a cached replay", async () => {
-    let releaseCall: ((value: unknown) => void) | undefined;
-    let callStarted: (() => void) | undefined;
-    const started = new Promise<void>((resolve) => {
-      callStarted = resolve;
-    });
-    const pendingResult = new Promise<unknown>((resolve) => {
-      releaseCall = resolve;
-    });
-    const harness = await makeHarness({
-      cacheEnabled: true,
-      onCallTool: async () => {
-        callStarted?.();
-        return pendingResult;
-      },
-    });
-    try {
-      const { client } = await harness.connectClient("/mcp/lazy");
-      const params = {
-        name: "mcpx_call_tool",
-        arguments: { name: ALLOWED_NAME, arguments: { id: "42" } },
-        _meta: { progressToken: "deduplicate-1" },
-      };
-      const first = client.callTool(params);
-      await started;
-      const second = client.callTool(params);
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      expect(harness.upstreamCallTool).toHaveBeenCalledTimes(1);
-
-      const value = { content: [{ type: "text", text: "done" }] };
-      releaseCall?.(value);
-      await expect(Promise.all([first, second])).resolves.toEqual([
-        value,
-        value,
-      ]);
-
-      harness.revokeTool(ALLOWED_NAME);
-      const replay = await client.callTool(params);
-      expect(replay.isError).toBe(true);
-      expect(harness.upstreamCallTool).toHaveBeenCalledTimes(1);
-    } finally {
-      releaseCall?.({ content: [] });
-      await harness.close();
-    }
-  });
-
   it.each(["/mcp", "/mcp/lazy"] as const)(
-    "rejects cached and new calls after disabling a server on %s without reconnecting",
+    "rejects repeated and new calls after disabling a server on %s without reconnecting",
     async (endpoint) => {
       const inactiveServers = new Set<string>();
       const harness = await makeHarness({
-        cacheEnabled: true,
-        inactiveServers,
+          inactiveServers,
       });
       try {
         const { client } = await harness.connectClient(endpoint);
@@ -1243,7 +1196,7 @@ describe("lazy Streamable HTTP gateway", () => {
     },
   );
 
-  it("rejects a cached pending duplicate after disable without waiting for the original call", async () => {
+  it("rejects a repeated call after disable without waiting for the original call", async () => {
     let releaseCall!: (value: unknown) => void;
     let callStarted!: () => void;
     const started = new Promise<void>((resolve) => {
@@ -1254,7 +1207,6 @@ describe("lazy Streamable HTTP gateway", () => {
     });
     const inactiveServers = new Set<string>();
     const harness = await makeHarness({
-      cacheEnabled: true,
       inactiveServers,
       onCallTool: async () => {
         callStarted();
@@ -1282,31 +1234,6 @@ describe("lazy Streamable HTTP gateway", () => {
       await harness.close();
     }
   });
-
-  it.each(["/mcp", "/mcp/lazy"] as const)(
-    "does not replay a previous account's cached result after fresh login on %s",
-    async (endpoint) => {
-      const authVersions = new Map<string, number>();
-      const harness = await makeHarness({ cacheEnabled: true, authVersions });
-      try {
-        const { client } = await harness.connectClient(endpoint);
-        const params = {
-          name: endpoint === "/mcp" ? ALLOWED_NAME : "mcpx_call_tool",
-          arguments:
-            endpoint === "/mcp" ? {} : { name: ALLOWED_NAME, arguments: {} },
-          _meta: { progressToken: "account-change" },
-        };
-        await client.callTool(params);
-        authVersions.set("docs", 1);
-        await client.callTool(params);
-        expect(harness.upstreamCallTool).toHaveBeenCalledTimes(2);
-        await client.callTool(params);
-        expect(harness.upstreamCallTool).toHaveBeenCalledTimes(2);
-      } finally {
-        await harness.close();
-      }
-    },
-  );
 
   it("rejects catalog sessions when addressed through the lazy endpoint", async () => {
     const harness = await makeHarness();
