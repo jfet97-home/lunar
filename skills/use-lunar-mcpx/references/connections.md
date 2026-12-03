@@ -34,9 +34,14 @@ available private secret-entry mechanism or report that setup is required.
 
 ## Failed or missing connections
 
-For a failed configured server, an authorized reconnect is narrower than replacing
-configuration, logging out or restarting the gateway. Reconnect does nothing for
-connected, connecting or pending-auth servers and never retries a failed tool call.
+MCPX can recover expired upstream Streamable HTTP sessions with the existing
+configuration and authentication. The interrupted tool call returns an error.
+Check the effect of an interrupted write before sending it again.
+
+Use an authorized reconnect to retry a failed, unblocked server immediately.
+Connected, connecting, pending-auth and administratively blocked servers are
+skipped. A `retried: true` result confirms an attempt. Check server state to
+confirm recovery.
 
 For stale upstream schemas, call `mcpx__management_refresh_server` for the affected
 connected server. It updates the gateway catalog and notifies downstream clients

@@ -80,9 +80,9 @@ visible. Permissions are checked again when tools are called.
 
 ## Full endpoint and management tools
 
-On a full-catalog connection, use directly advertised upstream tools with their
-supplied definitions; a discovery wrapper is not mandatory. Do not change the
-client's endpoint just to perform an ordinary task.
+On the full-catalog endpoint (`/mcp`), use directly advertised upstream tools
+with their supplied definitions. Use the client's existing endpoint for ordinary
+work. If you switch between `/mcp` and `/mcp/lazy`, start a new MCP session.
 
 Built-in `mcpx__management_*` tools are directly callable when advertised on either
 interface. They do not need to be searched for or wrapped in `mcpx_call_tool`.

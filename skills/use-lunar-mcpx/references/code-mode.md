@@ -47,14 +47,16 @@ script.
 
 ## Read-only scripts
 
-`mcpx_execute_readonly` takes the same `code` and runs it the same way, but
-MCPX runs an inner call only when the tool is a built-in read-only MCPX tool or
-one the gateway operator trusts as a read by its exact name or server. Every other call, including tools
-with unknown side effects, rejects with `read_only_blocked` before it runs. An
-upstream `readOnlyHint` alone is not enough. Nothing asks for approval inside
-this tool. Use it for lookups, searches and reports; use `mcpx_execute` or a
-direct call when the task needs a write or a blocked tool. A block is not an
-upstream failure: report it and choose another route instead of retrying.
+`mcpx_execute_readonly` takes the same `code` and runs it only with trusted read
+tools. MCPX accepts built-in read-only tools, exact tool names trusted by the
+operator, and tools with `readOnlyHint: true` on servers whose exact names the
+operator trusts for annotations. A tool that declares a write is blocked even
+if its exact name is trusted.
+
+MCPX applies this policy automatically and rejects untrusted calls with
+`read_only_blocked` before execution. Use `mcpx_execute_readonly` for lookups,
+searches and reports. Use `mcpx_execute` or a direct call when the authorized
+task needs a write.
 
 Find the tools it accepts before writing the script. Each search result's
 `readOnlyEligibility` gives the gateway's decision, and `readOnly: true` keeps
