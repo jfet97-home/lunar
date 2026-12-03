@@ -164,7 +164,10 @@ function registerTransportRoutes(
 
   router.post(basePath, authGuard, async (req, res) => {
     const sessionId = getSessionIdFromHeaders(req.headers);
-    const metadata = { ...extractMetadata(req.headers, req.body), toolMode };
+    const metadata: McpxSession["metadata"] = {
+      ...extractMetadata(req.headers, req.body),
+      toolMode,
+    };
 
     // Initial session creation
     if (!sessionId) {

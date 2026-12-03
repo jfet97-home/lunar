@@ -279,7 +279,7 @@ describe("Code Mode through the full gateway", () => {
         },
       },
     });
-    await harness.initialize("StreamableHTTP");
+    await harness.initialize();
   });
 
   afterAll(async () => {

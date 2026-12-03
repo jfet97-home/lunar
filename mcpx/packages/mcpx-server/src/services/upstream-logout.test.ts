@@ -78,6 +78,7 @@ describe("upstream recovery and OAuth logout", () => {
       getDisplayNameByName: () => undefined,
       getDisplayNameById: () => undefined,
       isServerApproved: () => true,
+      isServerAvailable: () => true,
       isToolApproved: () => true,
       isPromptApproved: () => true,
       getPerCatalogItemOAuth: () => undefined,

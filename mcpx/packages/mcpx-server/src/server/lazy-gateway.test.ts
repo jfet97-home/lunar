@@ -1123,9 +1123,7 @@ describe("lazy Streamable HTTP gateway", () => {
     "rejects repeated and new calls after disabling a server on %s without reconnecting",
     async (endpoint) => {
       const inactiveServers = new Set<string>();
-      const harness = await makeHarness({
-          inactiveServers,
-      });
+      const harness = await makeHarness({ inactiveServers });
       try {
         const { client } = await harness.connectClient(endpoint);
         const params = {

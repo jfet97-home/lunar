@@ -99,6 +99,7 @@ describe("SetupManager", () => {
     const manager = new SetupManager(
       { servers: [notionServer] } as UpstreamHandler,
       { getConfig: () => config } as ConfigService,
+      { isServerAvailable: () => true },
       noOpLogger,
     );
 
