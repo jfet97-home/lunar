@@ -16,6 +16,14 @@ export class NotAllowedError extends Error {
     this.name = "NotAllowedError";
   }
 }
+// The server stays in the setup but may not connect: its catalog item left the
+// owner's catalog, or strict mode no longer approves its name.
+export class ServerBlockedByAdminError extends Error {
+  constructor(serverName: string) {
+    super(`Server "${serverName}" is not available in the catalog`);
+    this.name = "ServerBlockedByAdminError";
+  }
+}
 // Shared by the config-validation gate and the spawn-time backstop so the UI
 // and logs report the same reason.
 export const STDIO_SERVERS_DISABLED_MESSAGE =
@@ -70,5 +78,32 @@ export class TokenExpiredError extends Error {
         `Once they authorize, retry the original request.`,
     );
     this.name = "TokenExpiredError";
+  }
+}
+
+type ListPaginationErrorData = { method: string; pages: number };
+
+// Code string matches the SDK v2 client's SdkErrorCode.ListPaginationExceeded.
+export class ListPaginationExceededError extends Error {
+  readonly code = "LIST_PAGINATION_EXCEEDED";
+  readonly data: ListPaginationErrorData;
+  constructor(params: ListPaginationErrorData) {
+    super(
+      `${params.method}: exceeded ${params.pages} pages; upstream pagination did not terminate`,
+    );
+    this.name = "ListPaginationExceededError";
+    this.data = params;
+  }
+}
+
+export class ListPaginationNoProgressError extends Error {
+  readonly code = "LIST_PAGINATION_NO_PROGRESS";
+  readonly data: ListPaginationErrorData;
+  constructor(params: ListPaginationErrorData) {
+    super(
+      `${params.method}: page ${params.pages} repeated the previous page and cursor; upstream pagination made no progress`,
+    );
+    this.name = "ListPaginationNoProgressError";
+    this.data = params;
   }
 }

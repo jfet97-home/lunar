@@ -30,6 +30,8 @@ export class SessionLivenessManager {
   private _clock: Clock;
   private _onLivenessChanged: OnLivenessChanged;
   private _probeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  // After shutdown no timer is armed: a session restored mid-shutdown would leak its own.
+  private _lifecycle: "running" | "shut-down" = "running";
   // Manager-wide so a generation is never reused: a stale close from an earlier
   // stream can never match a newer one.
   private _nextStreamGeneration = 0;
@@ -49,6 +51,7 @@ export class SessionLivenessManager {
   }
 
   initialize(): void {
+    this._lifecycle = "running";
     this.startSessionGc({
       ttlMin: this._config.sessionTtlMin,
       sweepIntervalMin: this._config.sessionSweepIntervalMin,
@@ -56,6 +59,7 @@ export class SessionLivenessManager {
   }
 
   shutdown(): void {
+    this._lifecycle = "shut-down";
     this.stopGc();
     this.stopAllSessionLiveness();
     for (const timer of this._probeTimers.values()) {
@@ -89,25 +93,18 @@ export class SessionLivenessManager {
     if (!session) {
       return undefined;
     }
-    session.liveness ??= this.createLiveness(session, (): void => {});
+    session.liveness ??= this.createLiveness((): void => {});
     return session.liveness;
   }
 
-  private createLiveness(
-    session: McpxSession,
-    stopPing: () => void,
-  ): SessionLiveness {
+  private createLiveness(stopPing: () => void): SessionLiveness {
     return {
       lastSeenAt: this._clock.now().getTime(),
       unresponsive: false,
       consecutiveMisses: 0,
       pingSupport: "unknown",
       stopPing,
-      // SSE's stream is permanently open; generation 0 is reserved for it.
-      notificationStream:
-        session.transport.type === "sse"
-          ? { _type: "open", generation: 0 }
-          : { _type: "none" },
+      notificationStream: { _type: "none" },
     };
   }
 
@@ -151,6 +148,9 @@ export class SessionLivenessManager {
     generation: number;
   }): void {
     const { sessionId, generation } = props;
+    if (this._lifecycle === "shut-down") {
+      return;
+    }
     const liveness = this.getOrInitLiveness(sessionId);
     const stream = liveness?.notificationStream;
     if (
@@ -194,6 +194,12 @@ export class SessionLivenessManager {
   }
 
   onSessionAdded(sessionId: string): void {
+    if (this._lifecycle === "shut-down") {
+      this._logger.debug("Session added after shutdown, not monitoring it", {
+        sessionId,
+      });
+      return;
+    }
     const session = this._store.getSession(sessionId);
     if (!session) {
       return;
@@ -239,7 +245,7 @@ export class SessionLivenessManager {
     const interval = setInterval(async (): Promise<void> => {
       const now = this._clock.now().getTime();
       for (const [sessionId, session] of this._store.listSessions()) {
-        const liveness = session?.liveness;
+        const liveness = session.liveness;
         if (!liveness) {
           continue;
         }
@@ -357,7 +363,7 @@ export class SessionLivenessManager {
       session.metadata,
       options,
     );
-    session.liveness = this.createLiveness(session, stopPing);
+    session.liveness = this.createLiveness(stopPing);
     return;
   }
 
@@ -554,15 +560,11 @@ function leaveReconnecting(liveness: SessionLiveness): void {
   liveness.notificationStream = { _type: "none" };
 }
 
-// SSE's stream is permanently open, so its misses are real signals. A
 // streamableHttp client that never answered a ping may simply not handle it
 // (hang instead of rejecting), so only one that answered before is reaped
 // when it goes silent. Everything else relies on DELETE and the idle TTL.
 function canReapOnMissedPings(session: McpxSession): boolean {
-  return (
-    session.transport.type === "sse" ||
-    session.liveness?.pingSupport === "answered"
-  );
+  return session.liveness?.pingSupport === "answered";
 }
 
 // Reachable but no working ping (method-not-found or invalid result shape),

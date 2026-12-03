@@ -45,15 +45,16 @@ import {
 import { SERVER_STATUS } from "@/types/mcp-server";
 import { getEditTargetServer } from "./server-edit-target";
 // TODO: McpServer type uses `command?: string` which loses type information.
-// The proper fix is to preserve AllowedCommands type from the source (system state)
+// The proper fix is to preserve allowedCommands type from the source (system state)
 // so we don't need runtime validation here. For now, we validate at usage.
-import { AllowedCommands } from "@mcpx/shared-model";
+import { allowedCommands } from "@mcpx/shared-model";
 import { useGetMCPServers } from "@/data/catalog-servers";
 import { normalizeServerName } from "@mcpx/toolkit-ui/src/utils/server-helpers";
 import { findMcpServerByName } from "@/mapping/system-state";
 import { ServerMetricCards } from "./ServerMetricCards";
 import {
   AuthenticationRequiredCard,
+  BlockedByAdminCard,
   ConnectionErrorCard,
   PendingInputCard,
 } from "./ServerStateCards";
@@ -275,7 +276,7 @@ export const ServerDetailsModal = ({
   ) => {
     if (currentServer.type !== "stdio" || !currentServer.command) return;
 
-    const commandResult = AllowedCommands.safeParse(currentServer.command);
+    const commandResult = allowedCommands.safeParse(currentServer.command);
     if (!commandResult.success) return;
 
     const shouldCloseDrawer = options?.closeDrawer !== false;
@@ -465,7 +466,10 @@ export const ServerDetailsModal = ({
         >
           <>
             <SheetHeader className="px-6 py-4 flex flex-row justify-between items-center border-b gap-2 shrink-0">
-              <ServerStatusBadge status={effectiveStatus} />
+              <ServerStatusBadge
+                status={effectiveStatus}
+                blockedByAdmin={currentServer.blockedByAdmin}
+              />
               <div className="m-0! flex items-center gap-1">
                 {liveStatus !== "connecting" && canEditCustom && (
                   <Button
@@ -585,8 +589,13 @@ export const ServerDetailsModal = ({
                 ) : liveStatus === "connection_failed" &&
                   currentServer.connectionError ? (
                   <>
-                    <ConnectionErrorCard />
-                    {currentServer.env &&
+                    {currentServer.blockedByAdmin ? (
+                      <BlockedByAdminCard />
+                    ) : (
+                      <ConnectionErrorCard />
+                    )}
+                    {!currentServer.blockedByAdmin &&
+                      currentServer.env &&
                       currentServer.type === "stdio" &&
                       Object.keys(currentServer.env).length > 0 && (
                         <EnvVarsEditor
@@ -597,7 +606,8 @@ export const ServerDetailsModal = ({
                           isSaving={isEditPending}
                         />
                       )}
-                    {currentServer.headers &&
+                    {!currentServer.blockedByAdmin &&
+                      currentServer.headers &&
                       currentServer.type !== "stdio" &&
                       Object.keys(currentServer.headers).length > 0 && (
                         <HeadersEditor

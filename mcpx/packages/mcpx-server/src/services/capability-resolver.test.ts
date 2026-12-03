@@ -1,12 +1,5 @@
 import { noOpLogger } from "@aigw/core/logging";
-import {
-  describe,
-  it,
-  expect,
-  beforeEach,
-  afterEach,
-  jest,
-} from "@jest/globals";
+import { describe, it, expect, beforeEach, afterEach } from "@jest/globals";
 import {
   CapabilityKind,
   CapabilityOrigin,
@@ -84,19 +77,21 @@ function makeCatalog(state: CatalogState): CatalogManagerI {
       if (!state.isStrict) return true;
       return state.approvals.has(server);
     },
-    isToolApproved: (server: string, tool: string) => {
+    isToolApproved: (props: { serverName: string; toolName: string }) => {
+      const { serverName, toolName } = props;
       if (!state.isStrict) return true;
-      const serverApprovals = state.approvals.get(server);
+      const serverApprovals = state.approvals.get(serverName);
       if (serverApprovals === undefined) return false;
       if (serverApprovals === null) return true;
-      return serverApprovals.includes(tool);
+      return serverApprovals.includes(toolName);
     },
-    isPromptApproved: (server: string, prompt: string) => {
+    isPromptApproved: (props: { serverName: string; promptName: string }) => {
+      const { serverName, promptName } = props;
       if (!state.isStrict) return true;
-      const serverApprovals = state.approvals.get(server);
+      const serverApprovals = state.approvals.get(serverName);
       if (serverApprovals === undefined) return false;
       if (serverApprovals === null) return true;
-      return serverApprovals.includes(prompt);
+      return serverApprovals.includes(promptName);
     },
     subscribe: (cb: (change: CatalogChange) => void) => {
       listeners.add(cb);
@@ -394,33 +389,42 @@ describe("CapabilityResolver", () => {
     it("setInactiveServers is a no-op when set is unchanged", () => {
       registry.registerServer("github", { tools: [makeTool("a")] });
       resolver.setInactiveServers(new Set(["github"]));
-      const cb = jest.fn<(kind: CapabilityKind) => void>();
+      const notified: CapabilityKind[] = [];
+      const cb = (kind: CapabilityKind) => {
+        notified.push(kind);
+      };
       resolver.onChanged(cb);
 
       resolver.setInactiveServers(new Set(["github"]));
-      expect(cb).not.toHaveBeenCalled();
+      expect(notified).toHaveLength(0);
     });
   });
 
   describe("reactivity", () => {
     it("notifies only the kinds whose set actually changed", () => {
-      const cb = jest.fn<(kind: CapabilityKind) => void>();
+      const notified: CapabilityKind[] = [];
+      const cb = (kind: CapabilityKind) => {
+        notified.push(kind);
+      };
       resolver.onChanged(cb);
 
       registry.registerServer("github", { tools: [makeTool("a")] });
-      expect(cb).toHaveBeenCalledTimes(1);
-      expect(cb).toHaveBeenCalledWith("tools");
+      expect(notified).toHaveLength(1);
+      expect(notified).toContain("tools");
     });
 
     it("does NOT recompute on a catalog no-op push", () => {
       // setCatalog with no real change emits an all-empty CatalogChange.
       // The resolver should skip recompute (and the resulting notify).
       registry.registerServer("github", { tools: [makeTool("a")] });
-      const cb = jest.fn<(kind: CapabilityKind) => void>();
+      const notified: CapabilityKind[] = [];
+      const cb = (kind: CapabilityKind) => {
+        notified.push(kind);
+      };
       resolver.onChanged(cb);
 
       catalog._notify();
-      expect(cb).not.toHaveBeenCalled();
+      expect(notified).toHaveLength(0);
     });
 
     it("notifies when a catalog change actually changes approvals", () => {
@@ -434,7 +438,10 @@ describe("CapabilityResolver", () => {
       registry.registerServer("github", {
         tools: [makeTool("create_issue"), makeTool("list_issues")],
       });
-      const cb = jest.fn<(kind: CapabilityKind) => void>();
+      const notified: CapabilityKind[] = [];
+      const cb = (kind: CapabilityKind) => {
+        notified.push(kind);
+      };
       resolver.onChanged(cb);
 
       approvals.set("github", ["create_issue", "list_issues"]);
@@ -448,8 +455,8 @@ describe("CapabilityResolver", () => {
           },
         ],
       });
-      expect(cb).toHaveBeenCalledTimes(1);
-      expect(cb).toHaveBeenCalledWith("tools");
+      expect(notified).toHaveLength(1);
+      expect(notified).toContain("tools");
     });
 
     it("recomputes and notifies on a prompt-only approval change", () => {
@@ -464,7 +471,10 @@ describe("CapabilityResolver", () => {
       registry.registerServer("github", {
         prompts: [makePrompt("summarize")],
       });
-      const cb = jest.fn<(kind: CapabilityKind) => void>();
+      const notified: CapabilityKind[] = [];
+      const cb = (kind: CapabilityKind) => {
+        notified.push(kind);
+      };
       resolver.onChanged(cb);
 
       approvals.set("github", ["summarize"]);
@@ -478,8 +488,8 @@ describe("CapabilityResolver", () => {
           },
         ],
       });
-      expect(cb).toHaveBeenCalledTimes(1);
-      expect(cb).toHaveBeenCalledWith("prompts");
+      expect(notified).toHaveLength(1);
+      expect(notified).toContain("prompts");
     });
   });
 
@@ -698,21 +708,27 @@ describe("CapabilityResolver", () => {
 
   describe("shutdown", () => {
     it("stops reacting to registry changes after shutdown", () => {
-      const cb = jest.fn<(kind: CapabilityKind) => void>();
+      const notified: CapabilityKind[] = [];
+      const cb = (kind: CapabilityKind) => {
+        notified.push(kind);
+      };
       resolver.onChanged(cb);
       resolver.shutdown();
 
       registry.registerServer("github", { tools: [makeTool("a")] });
-      expect(cb).not.toHaveBeenCalled();
+      expect(notified).toHaveLength(0);
     });
 
     it("stops reacting to catalog changes after shutdown", () => {
-      const cb = jest.fn<(kind: CapabilityKind) => void>();
+      const notified: CapabilityKind[] = [];
+      const cb = (kind: CapabilityKind) => {
+        notified.push(kind);
+      };
       resolver.onChanged(cb);
       resolver.shutdown();
 
       catalog._notify({ ...NOOP_CHANGE, strictnessChanged: true });
-      expect(cb).not.toHaveBeenCalled();
+      expect(notified).toHaveLength(0);
     });
   });
 
@@ -823,20 +839,26 @@ describe("CapabilityResolver", () => {
 
     describe("notify reactivity", () => {
       it("notifies only 'prompts' when a server registers prompts but no tools", () => {
-        const cb = jest.fn<(kind: CapabilityKind) => void>();
+        const notified: CapabilityKind[] = [];
+        const cb = (kind: CapabilityKind) => {
+          notified.push(kind);
+        };
         resolver.onChanged(cb);
         registry.registerServer("notion", {
           prompts: [makePrompt("summarize")],
         });
-        expect(cb).toHaveBeenCalledTimes(1);
-        expect(cb).toHaveBeenCalledWith("prompts");
+        expect(notified).toHaveLength(1);
+        expect(notified).toContain("prompts");
       });
 
       it("fires on same-name prompt definition change (content-aware diff)", () => {
         registry.registerServer("notion", {
           prompts: [makePrompt("summarize")],
         });
-        const cb = jest.fn<(kind: CapabilityKind) => void>();
+        const notified: CapabilityKind[] = [];
+        const cb = (kind: CapabilityKind) => {
+          notified.push(kind);
+        };
         resolver.onChanged(cb);
         // Re-register with same name, new description content.
         registry.registerServer("notion", {
@@ -847,19 +869,22 @@ describe("CapabilityResolver", () => {
             },
           ],
         });
-        expect(cb).toHaveBeenCalledWith("prompts");
+        expect(notified).toContain("prompts");
       });
 
       it("doesn't fire on structurally identical re-registration", () => {
         registry.registerServer("notion", {
           prompts: [makePrompt("summarize")],
         });
-        const cb = jest.fn<(kind: CapabilityKind) => void>();
+        const notified: CapabilityKind[] = [];
+        const cb = (kind: CapabilityKind) => {
+          notified.push(kind);
+        };
         resolver.onChanged(cb);
         registry.registerServer("notion", {
           prompts: [makePrompt("summarize")],
         });
-        expect(cb).not.toHaveBeenCalled();
+        expect(notified).toHaveLength(0);
       });
     });
   });

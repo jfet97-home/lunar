@@ -234,8 +234,6 @@ export class Services {
           enableResourceCapability: env.ENABLE_RESOURCE_CAPABILITY,
           enablePromptCapability: env.ENABLE_PROMPT_CAPABILITY,
           enableSkillScoping: env.ENABLE_SKILL_SCOPING,
-          enableStreamableEventStore: env.ENABLE_STREAMABLE_EVENT_STORE,
-          enableToolCallCache: env.ENABLE_TOOL_CALL_CACHE,
         },
         policies: {
           logLevel: env.LOG_LEVEL,
@@ -301,12 +299,19 @@ export class Services {
     );
     this._upstreamHandler = upstreamHandler;
 
-    this._setupManager = new SetupManager(upstreamHandler, config, logger);
+    this._setupManager = new SetupManager(
+      upstreamHandler,
+      config,
+      this._catalogManager,
+      logger,
+    );
 
     function extractUsageStats(): WebappBoundPayloadOf<"usage-stats"> {
       const systemState = systemStateTracker.export();
       return buildUsageStatsPayload(systemState);
     }
+
+    const oauthCallbackUrl = `${env.MCPX_SERVER_URL}/auth/callback`;
 
     this._hubService = new HubService(
       logger,
@@ -322,6 +327,7 @@ export class Services {
         hubUrl: options.hubUrl,
         connectionTimeout: env.HUB_CONNECTION_TIMEOUT_MS,
         reconnectionDelayMax: env.HUB_RECONNECT_DELAY_MAX_MS,
+        oauthCallbackUrl,
       },
     );
 
@@ -379,7 +385,7 @@ export class Services {
     this._oauthTools = new OAuthToolsService(
       this._upstreamHandler,
       this._permissionManager,
-      `${env.MCPX_SERVER_URL}/auth/callback`,
+      oauthCallbackUrl,
     );
 
     this._internalCapabilities = new InternalCapabilitiesService(logger);
@@ -605,6 +611,9 @@ export class Services {
   async shutdown(): Promise<void> {
     this.logger.info("Shutting down services...");
 
+    // First, before upstreams go away: a late request must not restore or
+    // create a downstream session on a process that is exiting.
+    this._sessions.stopAcceptingSessions();
     this._systemStateTracker.stopRetentionSweep();
     this._skills.projector.shutdown();
     this._capabilityResolver.shutdown();

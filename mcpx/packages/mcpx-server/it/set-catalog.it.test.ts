@@ -44,7 +44,7 @@ describe("set-catalog integration test", () => {
       resetEnv();
 
       harness = getTestHarness();
-      await harness.initialize("StreamableHTTP");
+      await harness.initialize();
     });
 
     afterAll(async () => {
@@ -72,7 +72,7 @@ describe("set-catalog integration test", () => {
       process.env["STRICTNESS_REQUIRED"] = "true";
       resetEnv();
       harness = getTestHarness();
-      await harness.initialize("StreamableHTTP");
+      await harness.initialize();
     });
 
     afterAll(async () => {
@@ -115,7 +115,7 @@ describe("set-catalog integration test", () => {
     const harness = getTestHarness();
 
     beforeAll(async () => {
-      await harness.initialize("StreamableHTTP");
+      await harness.initialize();
     });
 
     afterAll(async () => {
@@ -220,6 +220,16 @@ describe("set-catalog integration test", () => {
       return systemState.targetServers.map((s: { name: string }) => s.name);
     }
 
+    async function getServerState(
+      name: string,
+    ): Promise<{ type: string; reason?: string } | undefined> {
+      const response = await fetch(`${MCPX_BASE_URL}/system-state`);
+      const systemState = await response.json();
+      return systemState.targetServers.find(
+        (s: { name: string }) => s.name === name,
+      )?.state;
+    }
+
     function buildCatalogPayload(serverNames: string[]) {
       return {
         items: serverNames.map((name) => ({
@@ -238,10 +248,18 @@ describe("set-catalog integration test", () => {
     }
 
     describe("non-strict mode (sandbox analysis identity)", () => {
-      const harness = getTestHarness();
+      const harness = getTestHarness({
+        targetServers: [
+          echoTargetServer,
+          {
+            ...calculatorTargetServer,
+            catalogItemId: calculatorCatalogItem.id,
+          },
+        ],
+      });
 
       beforeAll(async () => {
-        await harness.initialize("StreamableHTTP");
+        await harness.initialize();
         // Sandbox analysis bypasses catalog strictness.
         harness.emitIdentity({
           entityType: "space",
@@ -253,7 +271,7 @@ describe("set-catalog integration test", () => {
         await harness.shutdown();
       });
 
-      it("disconnects servers explicitly removed from catalog (even in non-strict mode)", async () => {
+      it("blocks servers explicitly removed from catalog (even in non-strict mode)", async () => {
         // Verify both servers are connected initially
         const initialServers = await getConnectedServerNames();
         expect(initialServers).toContain(echoTargetServer.name);
@@ -263,19 +281,29 @@ describe("set-catalog integration test", () => {
         harness.emitCatalog(buildCatalogPayload([echoTargetServer.name]));
         await new Promise((resolve) => setTimeout(resolve, 300));
 
-        // calculator-service should be disconnected (explicitly removed from catalog)
+        // calculator-service stays listed but blocked (explicitly removed from catalog)
         // echo-service should still be connected (still in catalog)
         const serversAfter = await getConnectedServerNames();
         expect(serversAfter).toContain(echoTargetServer.name);
-        expect(serversAfter).not.toContain(calculatorTargetServer.name);
+        expect(await getServerState(calculatorTargetServer.name)).toMatchObject(
+          { type: "connection-failed", reason: "blocked-by-admin" },
+        );
       });
     });
 
     describe("strict mode (member identity)", () => {
-      const harness = getTestHarness();
+      const harness = getTestHarness({
+        targetServers: [
+          echoTargetServer,
+          {
+            ...calculatorTargetServer,
+            catalogItemId: calculatorCatalogItem.id,
+          },
+        ],
+      });
 
       beforeAll(async () => {
-        await harness.initialize("StreamableHTTP");
+        await harness.initialize();
         // Note: strict mode is default (mock hub sends user/member identity)
       });
 
@@ -283,7 +311,7 @@ describe("set-catalog integration test", () => {
         await harness.shutdown();
       });
 
-      it("disconnects servers when removed from catalog (members restricted to catalog)", async () => {
+      it("blocks servers when removed from catalog (members restricted to catalog)", async () => {
         // Verify both servers are connected initially
         const initialServers = await getConnectedServerNames();
         expect(initialServers).toContain(echoTargetServer.name);
@@ -294,10 +322,12 @@ describe("set-catalog integration test", () => {
         await new Promise((resolve) => setTimeout(resolve, 300));
 
         // echo-service should still be connected (still in catalog)
-        // calculator-service should be disconnected (removed from catalog in strict mode)
+        // calculator-service stays listed but blocked (removed from catalog in strict mode)
         const serversAfter = await getConnectedServerNames();
         expect(serversAfter).toContain(echoTargetServer.name);
-        expect(serversAfter).not.toContain(calculatorTargetServer.name);
+        expect(await getServerState(calculatorTargetServer.name)).toMatchObject(
+          { type: "connection-failed", reason: "blocked-by-admin" },
+        );
       });
     });
   });
@@ -306,7 +336,7 @@ describe("set-catalog integration test", () => {
     const visibilityHarness = getTestHarness();
 
     beforeAll(async () => {
-      await visibilityHarness.initialize("StreamableHTTP");
+      await visibilityHarness.initialize();
     });
 
     afterAll(async () => {

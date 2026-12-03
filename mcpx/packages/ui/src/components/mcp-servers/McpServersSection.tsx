@@ -23,6 +23,7 @@ import {
 import { ServerStatusBadge } from "@/components/dashboard/ServerStatusBadge";
 import { ServerLogoutButton } from "./ServerLogoutButton";
 import { getMcpServerStatusFromTargetServer } from "@/components/dashboard/helpers";
+import { isTargetServerBlockedByAdmin } from "@/mapping/system-state";
 import { useDomainIcon } from "@/hooks/useDomainIcon";
 import { useServerInactive } from "@/hooks/useServerInactive";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -387,6 +388,7 @@ export function McpServersSection({ servers }: McpServersSectionProps) {
                 placeholder="Search tools, prompts and resources"
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
+                data-pendo-locator="mcp-servers-search-input"
                 wrapperClassName="w-[320px] max-w-full"
               />
               <AnnotationFilterDropdown
@@ -574,6 +576,7 @@ function McpServerRow({
           className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-5 px-4 py-3 text-left"
           onClick={onClick}
           aria-expanded={isExpanded}
+          data-pendo-locator="mcp-servers-server-row"
         >
           <div className="flex min-w-0 items-center gap-4">
             {domainIconUrl ? (
@@ -600,7 +603,10 @@ function McpServerRow({
           </div>
 
           <div className="flex shrink-0 items-center gap-4">
-            <ServerStatusBadge status={status} />
+            <ServerStatusBadge
+              status={status}
+              blockedByAdmin={isTargetServerBlockedByAdmin(server)}
+            />
             <Metric
               icon={HammerIcon}
               label="Tools"

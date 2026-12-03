@@ -1,4 +1,5 @@
 import { noOpLogger } from "@aigw/core/logging";
+import { targetServerEntrySchema } from "@mcpx/webapp-protocol/messages";
 import {
   diffTargetServers,
   sanitizeIncomingConfig,
@@ -15,7 +16,12 @@ const stubTargetClients = {} as UpstreamHandler;
 const stubConfigService = {} as ConfigService;
 
 function createSetupManager(): SetupManager {
-  return new SetupManager(stubTargetClients, stubConfigService, noOpLogger);
+  return new SetupManager(
+    stubTargetClients,
+    stubConfigService,
+    { isServerAvailable: () => true },
+    noOpLogger,
+  );
 }
 
 const echoServer: TargetServer = {
@@ -39,6 +45,28 @@ const notionServer: TargetServer = {
   name: "notion",
   url: "https://mcp.notion.com",
 };
+
+// Built the way buildTargetServerRequest (server/control-plane.ts) builds a
+// server added from the catalog in the MCPX UI.
+function addedFromUi(headers?: Record<string, string>): TargetServer {
+  return {
+    type: "streamable-http",
+    name: "gmail",
+    url: "https://gmailmcp.googleapis.com/mcp/v1",
+    headers,
+    catalogItemId: "catalog-item-1",
+  };
+}
+
+// The same server as the Hub sends it back in apply-setup: the wire schema
+// emits its keys in schema order, and SetupManager puts the name first.
+function resentByHub(server: TargetServer): TargetServer {
+  const { name, catalogItemId, ...initiation } = server;
+  const entry = targetServerEntrySchema.parse(
+    JSON.parse(JSON.stringify({ initiation, catalogItemId })),
+  );
+  return { name, ...entry.initiation, catalogItemId: entry.catalogItemId };
+}
 
 // Static OAuth mapping the notion host to a client-credentials provider.
 // `key` lets tests rename the provider key while keeping the config identical.
@@ -294,19 +322,22 @@ describe("SetupManager", () => {
     // (removeClient) is distinguishable from a server never being added.
     function createFakeUpstreamHandler() {
       let connected: TargetServer[] = [];
-      const addClient = jest.fn(async (server: TargetServer) => {
+      const removedNames: string[] = [];
+      const addClient = async (server: TargetServer) => {
         if (server.name === "Duplicate") {
           throw new Error('Server "Duplicate" already exists');
         }
         connected = [...connected, server];
-      });
-      const removeClient = jest.fn(async (name: string) => {
+      };
+      const removeClient = async (name: string) => {
+        removedNames.push(name);
         connected = connected.filter((s) => s.name !== name);
-      });
+      };
       return {
         get servers() {
           return connected;
         },
+        removedNames,
         addClient,
         removeClient,
       };
@@ -314,11 +345,58 @@ describe("SetupManager", () => {
 
     function createFakeConfigService() {
       return {
-        getConfig: jest.fn(() => structuredClone(DEFAULT_CONFIG)),
-        withLock: jest.fn(async (fn: () => Promise<unknown>) => fn()),
-        updateConfig: jest.fn(async () => true),
+        getConfig: () => structuredClone(DEFAULT_CONFIG),
+        withLock: async (fn: () => Promise<unknown>) => fn(),
+        updateConfig: async () => true,
       };
     }
+
+    it("adds a server the catalog does not allow as blocked and keeps it in the echo", async () => {
+      const linked = { ...calculatorServer, catalogItemId: "removed-item" };
+      const upstream = {
+        servers: [] as TargetServer[],
+        added: [] as TargetServer[],
+        addedBlocked: [] as TargetServer[],
+        addClient: async (server: TargetServer) => {
+          upstream.added.push(server);
+          upstream.servers.push(server);
+        },
+        addBlockedClient: async (server: TargetServer) => {
+          upstream.addedBlocked.push(server);
+          upstream.servers.push(server);
+        },
+        removeClient: async () => {},
+      };
+      const config = createFakeConfigService();
+      const manager = new SetupManager(
+        upstream as unknown as UpstreamHandler,
+        config as unknown as ConfigService,
+        {
+          isServerAvailable: (server) =>
+            server.catalogItemId !== linked.catalogItemId,
+        },
+        noOpLogger,
+      );
+      const echoed = await manager.applySetup({
+        setupId: "stale-setup",
+        targetServers: {
+          [echoServer.name]: { initiation: echoServer },
+          [linked.name]: {
+            initiation: linked,
+            catalogItemId: linked.catalogItemId,
+          },
+        },
+        config: {},
+      });
+      expect(upstream.added).toContainEqual(echoServer);
+      expect(upstream.addedBlocked).toContainEqual(linked);
+      expect(Object.keys(echoed.targetServers).sort()).toEqual(
+        [echoServer.name, linked.name].sort(),
+      );
+      expect(echoed.targetServers[linked.name]?.catalogItemId).toBe(
+        linked.catalogItemId,
+      );
+    });
 
     it("keeps servers that were added successfully when another server in the same batch fails to add", async () => {
       const upstreamHandler = createFakeUpstreamHandler();
@@ -326,6 +404,7 @@ describe("SetupManager", () => {
       const manager = new SetupManager(
         upstreamHandler as unknown as UpstreamHandler,
         configService as unknown as ConfigService,
+        { isServerAvailable: () => true },
         noOpLogger,
       );
 
@@ -355,7 +434,7 @@ describe("SetupManager", () => {
       });
 
       // The failing add is dropped, but the successful one is NOT rolled back.
-      expect(upstreamHandler.removeClient).not.toHaveBeenCalled();
+      expect(upstreamHandler.removedNames).toHaveLength(0);
       expect(result.targetServers).toHaveProperty("echo-service");
       expect(result.targetServers).not.toHaveProperty("Duplicate");
     });
@@ -407,6 +486,38 @@ describe("diffTargetServers", () => {
 
     expect(toAdd).toEqual([movedNotion]);
     expect(toRemove).toEqual([notionServer]);
+  });
+
+  it.each<{ label: string; headers?: Record<string, string> }>([
+    { label: "no headers", headers: undefined },
+    { label: "empty headers", headers: {} },
+    { label: "a header", headers: { "X-Team": "mcp" } },
+  ])(
+    "leaves a server added from the MCPX UI alone when the Hub re-sends it ($label)",
+    ({ headers }) => {
+      const added = addedFromUi(headers);
+
+      const { toAdd, toRemove } = diffTargetServers({
+        current: [added],
+        incoming: [resentByHub(added)],
+      });
+
+      expect(toAdd).toEqual([]);
+      expect(toRemove).toEqual([]);
+    },
+  );
+
+  it("recreates a server added from the MCPX UI when the Hub sends changed headers", () => {
+    const added = addedFromUi({ "X-Team": "mcp" });
+    const changed = resentByHub(addedFromUi({ "X-Team": "llm" }));
+
+    const { toAdd, toRemove } = diffTargetServers({
+      current: [added],
+      incoming: [changed],
+    });
+
+    expect(toAdd).toEqual([changed]);
+    expect(toRemove).toEqual([added]);
   });
 
   it("matches names case-insensitively", () => {

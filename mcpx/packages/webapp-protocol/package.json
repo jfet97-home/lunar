@@ -33,8 +33,8 @@
   },
   "dependencies": {
     "@mcpx/shared-model": "file:../shared-model",
-    "@modelcontextprotocol/sdk": "^1.29.0",
-    "zod": "^3.25.76"
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.18.6",

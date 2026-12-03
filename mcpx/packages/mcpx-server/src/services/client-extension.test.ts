@@ -4,6 +4,7 @@ import {
   McpError,
   Tool,
 } from "@modelcontextprotocol/sdk/types.js";
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
   ExtendedClient,
   ExtendedClientBuilder,
@@ -12,6 +13,11 @@ import {
   OriginalClientI,
 } from "./client-extension.js";
 import { noOpLogger } from "@aigw/core/logging";
+import {
+  fixtureTool,
+  pagesOf,
+  startUpstream,
+} from "../testkit/paginated-upstream.js";
 import { ZodError } from "zod/v4";
 import { ConfigService } from "../config.js";
 import { UpstreamSessionExpiredError } from "./streamable-http-reconnection.js";
@@ -282,6 +288,135 @@ describe("ExtendedClient", () => {
         _meta: { progressToken: "token-1" },
       },
     ]);
+  });
+
+  describe("paginated upstreams", () => {
+    const hundredAndOne = Array.from({ length: 101 }, (_, i) =>
+      fixtureTool(`tool-${i}`),
+    );
+
+    it("does not cache a listTools result that started before invalidateCache", async () => {
+      const base = mockOriginalClient();
+      let listCalls = 0;
+      let releaseFirst: (result: { tools: Tool[] }) => void = () => {};
+      const original: OriginalClientI = {
+        ...base,
+        listTools: () => {
+          listCalls++;
+          if (listCalls === 1) {
+            return new Promise((resolve) => {
+              releaseFirst = resolve;
+            });
+          }
+          return Promise.resolve({ tools: [fixtureTool("new")] });
+        },
+      };
+      const extendedClient = new ExtendedClient(
+        "svc",
+        original,
+        () => ({}),
+        noOpLogger,
+      );
+
+      const inFlight = extendedClient.listTools();
+      extendedClient.invalidateCache();
+      releaseFirst({ tools: [fixtureTool("old")] });
+
+      expect((await inFlight).tools.map((tool) => tool.name)).toEqual(["old"]);
+      await extendedClient.callTool({ name: "new" });
+      expect(listCalls).toBe(2);
+    });
+
+    it("calls the parent of a child tool when invalidation lands during a cold-cache fetch", async () => {
+      const base = mockOriginalClient();
+      let releaseList: (result: { tools: Tool[] }) => void = () => {};
+      const original: OriginalClientI = {
+        ...base,
+        listTools: () =>
+          new Promise((resolve) => {
+            releaseList = resolve;
+          }),
+      };
+      const extendedClient = new ExtendedClient(
+        "svc",
+        original,
+        () => ({
+          parent: {
+            childTools: [{ name: "child", overrideParams: {} }],
+          },
+        }),
+        noOpLogger,
+      );
+
+      const call = extendedClient.callTool({ name: "child", arguments: {} });
+      await new Promise((resolve) => setImmediate(resolve));
+      extendedClient.invalidateCache();
+      releaseList({ tools: [fixtureTool("parent")] });
+      await call;
+
+      expect(base.recordedCalls().map((c) => c.name)).toEqual(["parent"]);
+    });
+
+    it("extends a tool that lives on a later page", async () => {
+      const upstream = await startUpstream({
+        listTools: pagesOf({ tools: hundredAndOne, size: 50 }),
+      });
+      try {
+        const extendedClient = new ExtendedClient(
+          "svc",
+          upstream.client,
+          () => ({
+            "tool-100": {
+              childTools: [
+                {
+                  name: "child-of-100",
+                  overrideParams: { mode: { value: "fixed" } },
+                },
+              ],
+            },
+          }),
+          noOpLogger,
+        );
+
+        const { tools } = await extendedClient.listTools();
+        expect(tools.map((tool) => tool.name)).toContain("child-of-100");
+
+        await extendedClient.callTool({ name: "child-of-100", arguments: {} });
+        expect(upstream.calls).toEqual([
+          { name: "tool-100", arguments: { mode: "fixed" } },
+        ]);
+      } finally {
+        await upstream.close();
+      }
+    });
+
+    it("concurrent listTools calls both return the full set", async () => {
+      const upstream = await startUpstream({
+        listTools: pagesOf({ tools: hundredAndOne, size: 50 }),
+      });
+      try {
+        const extendedClient = new ExtendedClient(
+          "svc",
+          upstream.client,
+          () => ({}),
+          noOpLogger,
+        );
+
+        const [first, second] = await Promise.all([
+          extendedClient.listTools(),
+          extendedClient.listTools(),
+        ]);
+        expect(first.tools).toHaveLength(101);
+        expect(second.tools).toHaveLength(101);
+        const listRequests = upstream.requests.length;
+
+        await extendedClient.callTool({ name: "tool-100" });
+        expect(upstream.requests).toHaveLength(listRequests);
+        expect(upstream.calls.map((call) => call.name)).toEqual(["tool-100"]);
+      } finally {
+        await upstream.close();
+      }
+    });
   });
 
   describe("invalidateCache", () => {
@@ -611,6 +746,58 @@ describe("ExtendedClient.isAlive", () => {
     expect(result instanceof Error && result.message).toBe(
       "connection refused",
     );
+  });
+
+  it("returns null when the server answers 429 — rate limited means alive", async () => {
+    const client = mockOriginalClientWithPing(async () => {
+      throw new StreamableHTTPError(
+        429,
+        "Error POSTing to endpoint: Rate limit exceeded",
+      );
+    });
+    const extendedClient = new ExtendedClient(
+      "test",
+      client,
+      () => ({}),
+      noOpLogger,
+    );
+    expect(await extendedClient.isAlive(1000)).toBeNull();
+  });
+
+  it("does not call ping after a 429 — subsequent calls are a no-op returning no-signal", async () => {
+    let pingCallCount = 0;
+    const client = mockOriginalClientWithPing(async () => {
+      pingCallCount++;
+      throw new StreamableHTTPError(
+        429,
+        "Error POSTing to endpoint: Rate limit exceeded",
+      );
+    });
+    const extendedClient = new ExtendedClient(
+      "test",
+      client,
+      () => ({}),
+      noOpLogger,
+    );
+
+    expect(await extendedClient.isAlive(1000)).toBeNull();
+    expect(pingCallCount).toBe(1);
+
+    expect(await extendedClient.isAlive(1000)).toBe("no-signal");
+    expect(pingCallCount).toBe(1); // no second network call
+  });
+
+  it("returns an Error when the server answers 500 — only 429 is treated as alive", async () => {
+    const client = mockOriginalClientWithPing(async () => {
+      throw new StreamableHTTPError(500, "Error POSTing to endpoint: boom");
+    });
+    const extendedClient = new ExtendedClient(
+      "test",
+      client,
+      () => ({}),
+      noOpLogger,
+    );
+    expect(await extendedClient.isAlive(1000)).toBeInstanceOf(Error);
   });
 });
 

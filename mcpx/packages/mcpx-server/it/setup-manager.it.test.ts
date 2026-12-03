@@ -7,12 +7,12 @@ import {
   stdioCatalogItems,
   TestHarness,
 } from "./utils.js";
-import { McpxBoundPayloads } from "@mcpx/webapp-protocol/messages";
+import { mcpxBoundPayloads } from "@mcpx/webapp-protocol/messages";
 import { StaticOAuth } from "@mcpx/shared-model";
 import z from "zod/v4";
 import { TargetServer } from "../src/model/target-servers.js";
 
-type ApplySetupPayload = z.infer<typeof McpxBoundPayloads.applySetup>;
+type ApplySetupPayload = z.infer<typeof mcpxBoundPayloads.applySetup>;
 
 function toTargetServerEntry(
   server: TargetServer,
@@ -61,7 +61,7 @@ describe("SetupManager Integration Tests", () => {
   beforeEach(async () => {
     const catalogPayload = catalogItemsToPayload(stdioCatalogItems);
     harness = getTestHarness({ targetServers: [] }); // Start with no servers
-    await harness.initialize("StreamableHTTP");
+    await harness.initialize();
 
     const socketId = harness.mockHubServer.getConnectedClients()[0]!;
     await harness.mockHubServer.emitCatalogWithAck(socketId, catalogPayload);

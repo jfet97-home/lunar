@@ -1,4 +1,4 @@
-import { indexBy, makeError } from "@aigw/core/data";
+import { indexBy, makeError, readProp } from "@aigw/core/data";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
   ErrorCode,
@@ -67,13 +67,22 @@ export type OriginalClientI = Pick<
 // "invalid-response-format":
 // Some servers (e.g. LaunchDarkly-remote) return HTTP 200 to a ping but with a invalid JSON-RPC body.
 // The server is reachable, so treat as alive but stop pinging it.
-type PingUnsupportedReason = "method-not-found" | "invalid-response-format";
+
+// "rate-limited":
+// HTTP 429 means the server is alive but throttling us. Every ping spends from
+// the same quota as real calls and a failed one feeds the failure counter, so stop pinging it.
+type PingUnsupportedReason =
+  | "method-not-found"
+  | "invalid-response-format"
+  | "rate-limited";
 
 const PING_UNSUPPORTED_MESSAGES: Record<PingUnsupportedReason, string> = {
   "method-not-found":
     "Server does not implement ping — treating as alive, will not ping again",
   "invalid-response-format":
     "Server returned a malformed ping response — treating as alive, will not ping again",
+  "rate-limited":
+    "Server rate limit exceeded — treating as alive, will not ping again",
 };
 export interface ExtendedClientBuilderI {
   build(props: {
@@ -107,7 +116,7 @@ export class ExtendedClientBuilder {
     private logger: Logger,
   ) {}
 
-  // TODO MCP-59: add test for caching?
+  // TODO(MCP-59): add a test for caching
   async build(props: {
     name: string;
     originalClient: OriginalClientI;
@@ -201,6 +210,7 @@ export class ExtendedClientBuilder {
 export function isTransportError(e: unknown): boolean {
   return (
     e instanceof Error &&
+    !isRateLimitError(e) &&
     (!(e instanceof McpError) ||
       e.code === ErrorCode.RequestTimeout ||
       e.code === ErrorCode.ConnectionClosed)
@@ -209,6 +219,11 @@ export function isTransportError(e: unknown): boolean {
 
 export function isRequestTimeoutError(e: unknown): boolean {
   return e instanceof McpError && e.code === ErrorCode.RequestTimeout;
+}
+
+// HTTP 429 is a response, so it does not count against liveness
+export function isRateLimitError(e: unknown): boolean {
+  return readProp(e, "code") === 429;
 }
 
 export function isMethodNotFoundError(e: unknown): boolean {
@@ -234,6 +249,8 @@ export type PingOutcome = Error | null | "no-signal";
 export class ExtendedClient {
   private cachedListToolsResponse?: ListToolsResponse;
   private cachedExtendedTools?: Record<string, ExtendedTool>;
+  // Bumped on invalidation so a listTools() already in flight can't cache a stale list.
+  private cacheGeneration = 0;
   private pingSupported = true;
 
   constructor(
@@ -262,28 +279,19 @@ export class ExtendedClient {
   }
 
   async listTools(): Promise<ExtendedListToolsResponse> {
-    const originalResponse = await this.originalClient.listTools();
-    const enrichedTools = originalResponse.tools.flatMap((tool) =>
-      this.extendTool(tool),
-    );
-
-    this.cachedListToolsResponse = originalResponse;
-    this.cachedExtendedTools = indexBy(
-      enrichedTools,
-      (tool) => tool.extendedName,
-    );
-
-    return this.extendedListToolsResponse();
+    return this.extendedListToolsResponse(await this.fetchTools());
   }
 
   async callTool(
     params: Parameters<Client["callTool"]>[0],
   ): ReturnType<Client["callTool"]> {
-    if (!this.cachedListToolsResponse || !this.cachedExtendedTools) {
-      await this.listTools();
-    }
+    // Use this fetch's own result: an invalidation mid-fetch skips the cache write.
+    const extendedTools =
+      this.cachedListToolsResponse && this.cachedExtendedTools
+        ? this.cachedExtendedTools
+        : (await this.fetchTools()).extendedTools;
 
-    const extendedTool = this.cachedExtendedTools?.[params.name];
+    const extendedTool = extendedTools[params.name];
 
     if (!extendedTool) {
       return await this.originalClient.callTool(params);
@@ -324,21 +332,44 @@ export class ExtendedClient {
   }
 
   invalidateCache(): void {
+    this.cacheGeneration++;
     this.cachedExtendedTools = undefined;
     this.cachedListToolsResponse = undefined;
   }
 
-  private extendedListToolsResponse(): ExtendedListToolsResponse {
-    const extendedTools = Object.values(this.cachedExtendedTools || {});
+  private async fetchTools(): Promise<{
+    listToolsResponse: ListToolsResponse;
+    extendedTools: Record<string, ExtendedTool>;
+  }> {
+    const generation = this.cacheGeneration;
+    const listToolsResponse = await this.originalClient.listTools();
+    const enrichedTools = listToolsResponse.tools.flatMap((tool) =>
+      this.extendTool(tool),
+    );
+    const extendedTools = indexBy(enrichedTools, (tool) => tool.extendedName);
+
+    if (generation === this.cacheGeneration) {
+      this.cachedListToolsResponse = listToolsResponse;
+      this.cachedExtendedTools = extendedTools;
+    }
+    return { listToolsResponse, extendedTools };
+  }
+
+  private extendedListToolsResponse(params: {
+    listToolsResponse: ListToolsResponse;
+    extendedTools: Record<string, ExtendedTool>;
+  }): ExtendedListToolsResponse {
+    const { listToolsResponse } = params;
+    const extendedTools = Object.values(params.extendedTools);
     const allTools = [
-      ...(this.cachedListToolsResponse?.tools || []),
+      ...listToolsResponse.tools,
       ...extendedTools.map((tool) => tool.asTool()),
     ];
     const toolParentNames = Object.fromEntries(
       extendedTools.map((tool) => [tool.extendedName, tool.originalName]),
     );
     return {
-      ...this.cachedListToolsResponse,
+      ...listToolsResponse,
       tools: allTools,
       toolParentNames,
     };
@@ -361,6 +392,7 @@ export class ExtendedClient {
       return { result: true, reason: "method-not-found" };
     if (isInvalidResponseFormatError(e))
       return { result: true, reason: "invalid-response-format" };
+    if (isRateLimitError(e)) return { result: true, reason: "rate-limited" };
     return { result: false };
   }
 }
@@ -445,10 +477,10 @@ class ExtendedTool {
     }
     switch (this.extension.description.action) {
       case "append":
-        return ExtendedTool.appendSentence(
-          this.original.description,
-          this.extension.description.text,
-        );
+        return ExtendedTool.appendSentence({
+          original: this.original.description,
+          extra: this.extension.description.text,
+        });
       case "rewrite":
         return this.extension.description.text;
     }
@@ -463,10 +495,10 @@ class ExtendedTool {
     }
     switch (description.action) {
       case "append":
-        return ExtendedTool.appendSentence(
-          originalDescription || "",
-          description.text,
-        );
+        return ExtendedTool.appendSentence({
+          original: originalDescription || "",
+          extra: description.text,
+        });
       case "rewrite":
         return description.text;
     }
@@ -521,7 +553,11 @@ class ExtendedTool {
     return { ...rawOriginalProperty, description };
   }
 
-  private static appendSentence(original: string, extra: string): string {
+  private static appendSentence(props: {
+    original: string;
+    extra: string;
+  }): string {
+    const { original, extra } = props;
     if (original.trim() === "") {
       return extra;
     }
