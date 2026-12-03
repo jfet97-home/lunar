@@ -34,6 +34,7 @@ describe("control plane local saved setups and exports", () => {
   let currentSetup: CurrentSetup;
   let appliedSetup: unknown;
   let localSavedSetups: LocalSavedSetups;
+  let catalogIds: Set<string>;
   let hubSavedSetups: {
     saveSetup: jest.Mock<() => Promise<SaveSetupResponse>>;
     listSavedSetups: jest.Mock<
@@ -59,6 +60,7 @@ describe("control plane local saved setups and exports", () => {
     );
     currentSetup = makeSetup();
     appliedSetup = undefined;
+    catalogIds = new Set();
     hubSavedSetups = {
       saveSetup: jest.fn<() => Promise<SaveSetupResponse>>(),
       listSavedSetups: jest
@@ -93,6 +95,10 @@ describe("control plane local saved setups and exports", () => {
         savedSetups: hubSavedSetups,
       },
       localSavedSetups,
+      catalogManager: {
+        getById: (id: string) =>
+          catalogIds.has(id) ? { server: { id } } : undefined,
+      },
       localExportService: makeExportService(tempDirectory),
       localImportService: new LocalImportService({
         backupDirectory: path.join(tempDirectory, "backups"),
@@ -189,6 +195,41 @@ describe("control plane local saved setups and exports", () => {
     expect(hubSavedSetups.listSavedSetups).not.toHaveBeenCalled();
     expect(hubSavedSetups.deleteSavedSetup).not.toHaveBeenCalled();
     expect(hubSavedSetups.updateSavedSetup).not.toHaveBeenCalled();
+  });
+
+  it("restores stale local catalog entries without replacing an unchanged connection", async () => {
+    const saved = makeSetup();
+    const remote = saved.targetServers["private"]!;
+    const local = saved.targetServers["local"]!;
+    saved.targetServers["private"] = {
+      ...remote,
+      catalogItemId: "previous-remote-id",
+    };
+    saved.targetServers["local"] = {
+      ...local,
+      catalogItemId: "missing-local-id",
+    };
+    const item = await localSavedSetups.save("Saved before restart", saved);
+    if (!item.success) throw new Error("Failed to save test setup");
+
+    catalogIds.add("current-remote-id");
+    currentSetup.targetServers = {
+      Private: { ...remote, catalogItemId: "current-remote-id" },
+    };
+    const response = await fetch(
+      `${baseUrl}/saved-setups/${item.savedSetupId}/restore`,
+      {
+        method: "POST",
+      },
+    );
+
+    expect(response.status).toBe(200);
+    expect(appliedSetup).toMatchObject({
+      targetServers: {
+        private: { ...remote, catalogItemId: "current-remote-id" },
+        local: { ...local, catalogItemId: undefined },
+      },
+    });
   });
 
   it("returns local save failures in the API error response shape", async () => {

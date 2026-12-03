@@ -1506,7 +1506,12 @@ export class UpstreamHandler
   async reconnectServer(name: string): Promise<boolean> {
     const normalizedName = normalizeServerName(name);
     const existing = this._clientsByService.get(normalizedName);
-    if (this.shuttingDown || !existing || !isConnectionFailed(existing)) {
+    if (
+      this.shuttingDown ||
+      !existing ||
+      !isConnectionFailed(existing) ||
+      isBlockedByAdmin(existing)
+    ) {
       return false;
     }
     this.cancelReconnect(normalizedName);

@@ -14,7 +14,8 @@ import {
   localBackupSelectionSchema,
   localBackupImportRequestSchema,
 } from "@mcpx/shared-model";
-import { makeError } from "@aigw/core/data";
+import { makeError, stableStringify } from "@aigw/core/data";
+import { normalizeServerName } from "@mcpx/toolkit-core/data";
 import { loggableError } from "@aigw/core/logging";
 import express, { Router } from "express";
 import { Logger } from "winston";
@@ -584,8 +585,9 @@ export function buildControlPlaneRouter(
     }
 
     try {
+      const useHub = shouldUseHubSavedSetups();
       let savedSetup;
-      if (shouldUseHubSavedSetups()) {
+      if (useHub) {
         const result = await services.hubService.savedSetups.listSavedSetups();
         if (!result.success) {
           logger.error("Failed to list saved setups for restore", {
@@ -604,9 +606,40 @@ export function buildControlPlaneRouter(
         return;
       }
 
+      const targetServers = savedSetup.targetServers;
+      if (!useHub) {
+        const currentServers = new Map(
+          Object.entries(
+            services.setupManager.captureCurrentSetup().targetServers,
+          ).map(([name, entry]) => [normalizeServerName(name), entry]),
+        );
+        for (const [name, entry] of Object.entries(targetServers)) {
+          if (
+            !entry.catalogItemId ||
+            services.catalogManager.getById(entry.catalogItemId)
+          )
+            continue;
+          // Built-in catalog IDs change on restart. Keep an unchanged live
+          // connection's valid ID so the setup diff also preserves its OAuth state.
+          const current = currentServers.get(normalizeServerName(name));
+          const currentInitiation: unknown =
+            current && JSON.parse(JSON.stringify(current.initiation));
+          const currentId = current?.catalogItemId;
+          const keepCurrentId =
+            currentId &&
+            services.catalogManager.getById(currentId) &&
+            stableStringify(currentInitiation) ===
+              stableStringify(entry.initiation);
+          targetServers[name] = {
+            ...entry,
+            catalogItemId: keepCurrentId ? currentId : undefined,
+          };
+        }
+      }
+
       await services.setupManager.applySetup({
         setupId: savedSetupId,
-        targetServers: savedSetup.targetServers,
+        targetServers,
         config: savedSetup.config,
       });
       res.status(200).json({

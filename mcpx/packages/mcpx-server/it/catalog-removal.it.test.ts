@@ -102,6 +102,9 @@ describe.each([
         [echoTargetServer.name, linkedCalculator.name].sort(),
       );
       expect(isBlocked(calculatorState(harness))).toBe(true);
+      await expect(
+        harness.services.upstreamHandler.reconnectServer(linkedCalculator.name),
+      ).resolves.toBe(false);
       const { tools } = await harness.client.listTools();
       expect(
         tools.some((tool) =>
